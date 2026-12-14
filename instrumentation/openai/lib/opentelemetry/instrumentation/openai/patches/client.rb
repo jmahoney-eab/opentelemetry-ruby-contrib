@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 require_relative 'operation_name'
+require_relative 'responses_stream'
 require_relative 'stream_wrapper'
 require_relative 'utils'
 
@@ -16,6 +17,7 @@ module OpenTelemetry
         # rubocop:disable-next Metrics/ModuleLength
         module Client
           include OperationName
+          include Responses
           include Utils
 
           # Intercepts outgoing OpenAI requests to create and manage OpenTelemetry spans.
@@ -30,7 +32,6 @@ module OpenTelemetry
             attributes = extract_request_attributes(req, operation_name, model)
 
             # For streaming, start span manually so it stays open during iteration
-            # Stream mode return OpenAI::Internal::Stream[OpenAI::Models::Chat::ChatCompletionChunk]
             if req[:stream]
               span = tracer.start_span(span_name, attributes: attributes, kind: :client)
               log_request_content(span, req)
@@ -38,11 +39,13 @@ module OpenTelemetry
               start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
               begin
                 response = super
+                return ResponsesStream.new(response, span, start_time).wrap if operation_name == 'responses'
+
+                return StreamWrapper.new(response, span, config[:capture_content], start_time)
               rescue StandardError => e
                 handle_span_exception(span, e)
                 raise
               end
-              return StreamWrapper.new(response, span, config[:capture_content], start_time)
             end
 
             # Non-streaming path
@@ -55,7 +58,11 @@ module OpenTelemetry
               log_request_content(span, req)
 
               response = super
-              handle_response(span, response, req)
+              if operation_name == 'responses'
+                record_response_attributes(span, response) if span.recording?
+              else
+                handle_response(span, response)
+              end
 
               response
             rescue StandardError => e
@@ -99,7 +106,6 @@ module OpenTelemetry
             request_attributes
           end
 
-          # Since only chat and embedding is allowed, so we will only expect 'text' as output
           def get_output_type(operation_name)
             case operation_name
             when 'chat'
@@ -188,7 +194,7 @@ module OpenTelemetry
           end
 
           # Handle different response types and extract telemetry data
-          def handle_response(span, result, req)
+          def handle_response(span, result)
             return unless span.recording?
 
             # Set basic response attributes (only for non-streaming responses with these methods)

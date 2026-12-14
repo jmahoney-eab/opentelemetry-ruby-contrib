@@ -39,7 +39,7 @@ The instrumentation accepts the following configuration options:
 | Option | Default | Description |
 | --- | --- | --- |
 | `:capture_content` | `false` | Captures the content of prompts and responses (chat messages, inputs, prompts, and tool call arguments) as structured `gen_ai` log records emitted through the OpenTelemetry Logs API. Disabled by default to avoid recording potentially sensitive data. This option is overridden at install time by the `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` environment variable. |
-| `:allowed_operations` | `["chat", "completions", "embeddings"]` | The list of OpenAI operations to instrument. Only requests whose resolved operation name is included here produce spans; all other operations pass through untouched. |
+| `:allowed_operations` | `["chat", "completions", "embeddings", "responses"]` | The list of OpenAI operations to instrument. Only requests whose resolved operation name is included here produce spans; all other operations pass through untouched. An explicit list replaces the default. |
 
 Options are passed to `use` in the SDK configuration:
 
@@ -58,6 +58,22 @@ environment variable:
 ```console
 export OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true
 ```
+
+## Responses API
+
+`client.responses.create`, `client.responses.stream`, and `client.responses.stream_raw`
+emit one client span per request, named `responses <model>` (or `responses` when
+no request model is available). The span records the returned model and response
+ID when present. Reported input and output token counts populate
+`gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens`; unreported usage is
+omitted.
+
+Streaming events are passed through unchanged. The span stays open until
+iteration ends, exits early, raises, or the stream is closed. Usage comes from
+the terminal event, so stopping before that event leaves usage unset. A
+`response.failed` or `response.incomplete` event marks the span as an error
+without raising a new exception. Responses instrumentation does not capture
+request or response content.
 
 ## Emitting log events
 

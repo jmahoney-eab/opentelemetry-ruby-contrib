@@ -1,5 +1,9 @@
 # Release History: opentelemetry-instrumentation-openai
 
+## Unreleased
+
+- ADDED: Enable OpenAI Responses API tracing by default, including reported token usage and terminal errors for streamed responses.
+
 ## v0.1.1 / 2026-12-08
 
 - FIXED: Don't double finish span on exception (#2641)
