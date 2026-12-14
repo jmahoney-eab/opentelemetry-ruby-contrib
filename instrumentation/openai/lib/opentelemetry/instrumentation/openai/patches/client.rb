@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 require_relative 'operation_name'
+require_relative 'responses_content'
 require_relative 'responses_stream'
 require_relative 'stream_wrapper'
 require_relative 'utils'
@@ -30,6 +31,7 @@ module OpenTelemetry
             model      = get_property_value(req[:body], 'model')
             span_name  = model.to_s.empty? ? operation_name : "#{operation_name} #{model}"
             attributes = extract_request_attributes(req, operation_name, model)
+            content = ResponsesContent.new(req[:body], attributes) if capture_responses_content?(req)
 
             # For streaming, start span manually so it stays open during iteration
             if req[:stream]
@@ -39,11 +41,15 @@ module OpenTelemetry
               start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
               begin
                 response = super
-                return ResponsesStream.new(response, span, start_time).wrap if operation_name == 'responses'
+                return ResponsesStream.new(response, span, start_time, content: content).wrap if operation_name == 'responses'
 
                 return StreamWrapper.new(response, span, config[:capture_content], start_time)
               rescue StandardError => e
-                handle_span_exception(span, e)
+                begin
+                  content&.emit(span, error_type: e.class.name)
+                ensure
+                  handle_span_exception(span, e)
+                end
                 raise
               end
             end
@@ -59,19 +65,27 @@ module OpenTelemetry
 
               response = super
               if operation_name == 'responses'
-                record_response_attributes(span, response) if span.recording?
+                span.add_attributes(response_attributes(response)) if span.recording?
+                content&.record_output(response)
               else
                 handle_response(span, response)
               end
 
               response
             rescue StandardError => e
-              span.set_attribute('error.type', e.class.name)
+              error_type = e.class.name
+              span.set_attribute('error.type', error_type)
               raise
+            ensure
+              content&.emit(span, error_type: error_type)
             end
           end
 
           private
+
+          def capture_responses_content?(req)
+            req[:path] == 'responses' && req[:method] == :post && config[:capture_content]
+          end
 
           def tracer
             OpenAI::Instrumentation.instance.tracer

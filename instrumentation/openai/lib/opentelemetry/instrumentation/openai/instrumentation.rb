@@ -30,7 +30,8 @@ module OpenTelemetry
         # prompts, and tool call arguments) as structured `gen_ai` log records.
         # Disabled by default to avoid recording potentially sensitive data. When
         # enabled, message content is emitted through the OpenTelemetry Logs API
-        # via the configured logger provider.
+        # via the configured logger provider. Responses creation emits a single
+        # correlated `gen_ai.client.inference.operation.details` log.
         #
         # This option is overridden at install time by the
         # `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` environment variable

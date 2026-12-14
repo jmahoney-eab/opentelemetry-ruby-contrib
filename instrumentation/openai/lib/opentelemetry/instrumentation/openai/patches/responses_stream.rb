@@ -10,14 +10,15 @@ module OpenTelemetry
   module Instrumentation
     module OpenAI
       module Patches
-        # Traces typed Responses events without accumulating their content.
+        # Traces typed Responses events without buffering deltas.
         class ResponsesStream
           include Responses
 
-          def initialize(stream, span, start_time)
+          def initialize(stream, span, start_time, content: nil)
             @stream = stream
             @span = span
             @start_time = start_time
+            @content = content
           end
 
           # The SDK's higher-level Responses stream only propagates close to fused enumerators.
@@ -47,11 +48,12 @@ module OpenTelemetry
           def events
             Enumerator.new do |yielder|
               @stream.each do |event|
-                record_event(event) if @span.recording?
+                record_event(event) if @span.recording? || @content
                 yielder << event
               end
             rescue StandardError => e
-              @span.set_attribute('error.type', e.class.name)
+              @error_type = e.class.name
+              @span.set_attribute('error.type', @error_type)
               @span.record_exception(e)
               @span.status = OpenTelemetry::Trace::Status.error(e.message)
               raise
@@ -68,13 +70,15 @@ module OpenTelemetry
             response = get_property_value(event, :response)
             case type
             when 'response.completed', 'response.failed', 'response.incomplete'
-              record_response_attributes(@span, response)
+              @span.add_attributes(response_attributes(response))
+              @content&.record_output(response)
               if type != 'response.completed'
+                @error_type = type
                 @span.set_attribute('error.type', type)
                 @span.status = OpenTelemetry::Trace::Status.error
               end
             else
-              record_response_attributes(@span, response, include_usage: false) if response
+              @span.add_attributes(response_attributes(response, include_usage: false)) if response && @span.recording?
             end
           end
 
@@ -85,7 +89,11 @@ module OpenTelemetry
             begin
               @stream.close
             ensure
-              @span.finish
+              begin
+                @content&.emit(@span, error_type: @error_type)
+              ensure
+                @span.finish
+              end
             end
           end
         end

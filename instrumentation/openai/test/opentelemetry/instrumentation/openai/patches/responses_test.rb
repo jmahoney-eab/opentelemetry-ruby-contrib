@@ -191,12 +191,109 @@ describe 'OpenAI Responses API instrumentation' do
   end
 
   it 'leaves both paths uninstrumented when responses is not allowed' do
-    instrumentation.install(allowed_operations: %w[chat])
+    instrumentation.install(allowed_operations: %w[chat], capture_content: true)
     stub_response(response)
 
     _(client.responses.create(**params).id).must_equal 'resp_1'
     stub_stream('response.completed', response)
     _(client.responses.stream(**params).get_final_response.id).must_equal 'resp_1'
     _(spans).must_be_empty
+    _(LOG_EXPORTER.emitted_log_records).must_be_empty
+  end
+
+  describe 'opt-in operation details' do
+    before { skip 'Requires the Logs SDK' unless defined?(OpenTelemetry::SDK::Logs) }
+
+    let(:output) do
+      [
+        {
+          type: 'message', id: 'msg_1', role: 'assistant', status: 'completed',
+          content: [{ type: 'output_text', text: 'It is sunny.', annotations: [] }]
+        },
+        { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'weather', arguments: '{"city":"Austin"}' }
+      ]
+    end
+
+    def details
+      records = LOG_EXPORTER.emitted_log_records
+      _(records.size).must_equal 1
+      log = records.first
+      _(log.event_name).must_equal 'gen_ai.client.inference.operation.details'
+      _(log.severity_number).must_equal 5
+      _(log.trace_id).must_equal spans.first.trace_id
+      _(log.span_id).must_equal spans.first.span_id
+      log.attributes
+    end
+
+    it 'keeps typed content in the log and off the span' do
+      instrumentation.install(capture_content: true)
+      stub_response(response.merge(output: output))
+      client.responses.create(
+        model: params[:model], instructions: 'Be concise.',
+        input: [
+          { role: 'user', content: [{ type: 'input_text', text: 'Weather?' }] },
+          { type: 'function_call_output', call_id: 'previous_call', output: '{"sunny":true}' }
+        ],
+        tools: [{ type: 'function', name: 'weather', parameters: { type: 'object' } }]
+      )
+
+      attributes = details
+      _(JSON.parse(attributes.fetch('gen_ai.system_instructions'))).must_equal [{ 'type' => 'text', 'content' => 'Be concise.' }]
+      _(JSON.parse(attributes.fetch('gen_ai.input.messages'))).must_equal [
+        { 'role' => 'user', 'parts' => [{ 'type' => 'text', 'content' => 'Weather?' }] },
+        { 'role' => 'tool', 'parts' => [{ 'type' => 'tool_call_response', 'id' => 'previous_call', 'response' => '{"sunny":true}' }] }
+      ]
+      _(JSON.parse(attributes.fetch('gen_ai.output.messages'))).must_equal [
+        {
+          'role' => 'assistant', 'finish_reason' => 'tool_calls', 'parts' => [
+            { 'type' => 'text', 'content' => 'It is sunny.' },
+            { 'type' => 'tool_call', 'id' => 'call_1', 'name' => 'weather', 'arguments' => { 'city' => 'Austin' } }
+          ]
+        }
+      ]
+      _(JSON.parse(attributes.fetch('gen_ai.tool.definitions'))).must_equal [
+        { 'type' => 'function', 'name' => 'weather', 'parameters' => { 'type' => 'object' } }
+      ]
+      _(attributes['gen_ai.response.id']).must_equal 'resp_1'
+      _(spans.first.attributes.keys & %w[gen_ai.system_instructions gen_ai.input.messages gen_ai.output.messages gen_ai.tool.definitions]).must_be_empty
+    end
+
+    it 'logs the terminal snapshot once and correlates it to the streaming span' do
+      instrumentation.install(capture_content: true)
+      stub_stream('response.completed', response.merge(output: output))
+      stream = client.responses.stream(**params)
+
+      _(stream.get_final_response.id).must_equal 'resp_1'
+      stream.close
+
+      attributes = details
+      _(attributes['gen_ai.request.stream']).must_equal true
+      _(JSON.parse(attributes.fetch('gen_ai.output.messages')).first.fetch('parts').size).must_equal 2
+    end
+
+    it 'logs input without inventing output when the stream is closed early' do
+      instrumentation.install(capture_content: true)
+      stub_stream('response.completed', response.merge(output: output))
+      stream = client.responses.stream(**params)
+
+      stream.close
+
+      attributes = details
+      _(JSON.parse(attributes.fetch('gen_ai.input.messages'))).must_equal [
+        { 'role' => 'user', 'parts' => [{ 'type' => 'text', 'content' => 'Hello!' }] }
+      ]
+      _(attributes.key?('gen_ai.output.messages')).must_equal false
+    end
+
+    it 'records the terminal error without inventing output' do
+      instrumentation.install(capture_content: true)
+      stub_stream('response.failed', response.merge(status: 'failed'))
+
+      client.responses.stream(**params).to_a
+
+      attributes = details
+      _(attributes['error.type']).must_equal 'response.failed'
+      _(attributes.key?('gen_ai.output.messages')).must_equal false
+    end
   end
 end

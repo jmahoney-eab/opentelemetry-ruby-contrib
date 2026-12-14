@@ -2,7 +2,7 @@
 
 The OpenAI instrumentation is a community-maintained instrumentation for the [OpenAI][openai-home] gem.
 
-Attributes and events follow the [OpenTelemetry Semantic Conventions for Generative AI][semconv-genai], pinned to core semantic conventions version `1.44.0`.
+Attributes and events follow the [OpenTelemetry Semantic Conventions for Generative AI][semconv-genai], pinned to core semantic conventions version `1.44.0`. Responses content uses the Development inference details event described below.
 
 ## How do I get started?
 
@@ -72,8 +72,20 @@ Streaming events are passed through unchanged. The span stays open until
 iteration ends, exits early, raises, or the stream is closed. Usage comes from
 the terminal event, so stopping before that event leaves usage unset. A
 `response.failed` or `response.incomplete` event marks the span as an error
-without raising a new exception. Responses instrumentation does not capture
-request or response content.
+without raising a new exception.
+
+When `capture_content` is enabled and a Logs SDK is configured, Responses creation emits one
+[`gen_ai.client.inference.operation.details`][genai-inference-details] debug log
+correlated to the request span. Content is never attached to the span. The log
+can include separate system instructions, text input messages, output text and
+refusals, and function tool definitions, calls, and results. Media, reasoning,
+and server-executed tools are not captured. For streams, output is taken from
+the terminal response; if iteration stops before it arrives, the log can
+contain input but not output.
+
+The Ruby Logs SDK used by this package does not accept nested log attributes,
+so these content attributes contain JSON strings representing the GenAI
+schemas. Treat these logs as sensitive when enabling capture or export.
 
 ## Emitting log events
 
@@ -109,3 +121,4 @@ The `opentelemetry-instrumentation-openai` gem is distributed under the Apache 2
 [semconv-genai]: https://github.com/open-telemetry/semantic-conventions-genai
 [example-github]: https://github.com/open-telemetry/opentelemetry-ruby-contrib/blob/main/instrumentation/openai/example/trace_demonstration.rb
 [genai-semconv-events]: https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-events.md
+[genai-inference-details]: https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/client-inference.md#event-gen_aiclientinferenceoperationdetails
